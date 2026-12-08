@@ -5,7 +5,7 @@
 # ---------------------------------------------------------------------------
 
 # ---- build stage ----
-FROM node:20-bookworm-slim AS builder
+FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 # OpenSSL is required by Prisma.
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -33,7 +33,7 @@ RUN npm -w @assetmon/db run generate
 RUN npm -w @assetmon/api run build
 
 # ---- runtime stage ----
-FROM node:20-bookworm-slim AS runner
+FROM node:22-bookworm-slim AS runner
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production

@@ -10,6 +10,7 @@ node_modules
 
 # Build output (regenerated inside the image)
 dist
+dist-deploy
 **/dist
 .next
 **/.next

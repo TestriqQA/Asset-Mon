@@ -1,0 +1,87 @@
+# AssetMon on box-ratnesh.
+#
+# This box is shared: Bosster is live on it and a single Caddy owns 80/443. So
+# nothing here publishes a host port, the project name is fixed and distinct, and
+# every service carries a memory limit and a log cap.
+#
+#   cd /srv/apps/assetmon && docker compose up -d --build
+#
+# See DEPLOY.md for the full sequence, and docs/aws-deploy-plan.md for why.
+name: assetmon
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    # .env holds the app's own secrets; .env.db is written by the admin and holds
+    # only DATABASE_URL for the shared RDS instance. Neither is in git. They are
+    # marked optional so the image can be built and inspected on a machine that
+    # has neither — a missing one still fails loudly at boot, because the five
+    # auth secrets are fail-closed in production (apps/api/src/main.ts).
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.db
+        required: false
+    environment:
+      NODE_ENV: production
+      API_PORT: "4000"
+    mem_limit: 512m
+    volumes:
+      - uploads:/app/uploads
+    networks:
+      web:
+        aliases: [assetmon-api]
+    # node's own fetch rather than curl: the slim base image ships no HTTP client
+    # and installing one only to poll ourselves is not worth the layer.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    logging: *logging
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      # Compiled into the bundle — see apps/web/Dockerfile. Changing either of
+      # these needs a rebuild, not a restart.
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?set NEXT_PUBLIC_API_URL before building}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:?set NEXT_PUBLIC_SITE_URL before building}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4001"
+    mem_limit: 512m
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      web:
+        aliases: [assetmon-web]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *logging
+
+volumes:
+  # Asset photos and workspace logos. Not backed up by RDS — a backup for this is
+  # the one outstanding admin request.
+  uploads:
+
+networks:
+  # Created by the box, shared with Caddy and Bosster. Never defined here.
+  web:
+    external: true
