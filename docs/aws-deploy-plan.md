@@ -161,9 +161,16 @@ rm -rf /tmp/assetmon-src
 ```bash
 cd /srv/apps/assetmon
 cp .env.production.example .env && chmod 600 .env
-for k in JWT_ACCESS_SECRET JWT_REFRESH_SECRET JWT_MFA_TICKET_SECRET OTP_PEPPER ENCRYPTION_KEY; do
+
+# Six generated secrets, not five. BREAKGLASS_TOKEN is in the template as the
+# literal string CHANGE_ME_openssl_rand_hex_32, and assertSecretsOrWarn does not
+# check it — only the five auth secrets. Left as shipped it is a committed, public
+# value, and it is the one control that is supposed to make DB access alone
+# insufficient to clear a locked-out operator's MFA.
+for k in JWT_ACCESS_SECRET JWT_REFRESH_SECRET JWT_MFA_TICKET_SECRET OTP_PEPPER ENCRYPTION_KEY BREAKGLASS_TOKEN; do
   sed -i "s|^$k=.*|$k=$(openssl rand -hex 32)|" .env
 done
+
 sed -i "s|^NODE_ENV=.*|NODE_ENV=production|"              .env
 sed -i "s|^API_PORT=.*|API_PORT=4000|"                    .env
 sed -i "s|^WEB_ORIGIN=.*|WEB_ORIGIN=https://assetm.cinuteinfomedia.com|" .env
@@ -172,9 +179,44 @@ sed -i "s|^TRUST_PROXY_HOPS=.*|TRUST_PROXY_HOPS=1|"       .env
 sed -i "s|^OTP_PEPPER_VERSION=.*|OTP_PEPPER_VERSION=1|"   .env
 sed -i '/^RAZORPAY_/d' .env        # paused
 sed -i '/^SMTP_/d'     .env        # added once a working key exists
-grep -c . .env                     # count only, values never shown
+
+# The template's DATABASE_URL placeholder points at localhost. Compose loads
+# .env before .env.db, so the real value would win on env_file ordering alone —
+# but that is a silent dependency on load order, and reordering the two lines in
+# compose.yaml would point the API at a database that must never exist on this
+# box. Delete the placeholder so .env.db is the only source.
+sed -i '/^DATABASE_URL=/d' .env
+
+# CATALOG_DATABASE_URL is left over from the two-database era. Nothing in the
+# running app reads it (global-prisma.service.ts), and main.ts only warns when it
+# is absent. But platform-bootstrap-admin.js REQUIRES it, and that CLI loads
+# repoRoot/.env alone — it never sees .env.db. Left as the placeholder it would
+# dial localhost:5432 and fail on a connection error rather than the clear
+# "is not set" message, and the first platform operator could not be created.
+# Derive it from .env.db so the two cannot diverge, printing neither.
+sed -i '/^CATALOG_DATABASE_URL=/d' .env
+grep -m1 '^DATABASE_URL=' .env.db | tr -d '\r' \
+  | sed 's|^DATABASE_URL=|CATALOG_DATABASE_URL=|' >> .env
 ```
-`DATABASE_URL` is **not** set here — it comes from `.env.db`, which stays untouched.
+Then these three checks, which print counts and never values:
+```bash
+grep -c . .env                                      # non-empty lines
+grep -c '^CATALOG_DATABASE_URL=postgresql://' .env  # must be 1
+grep -cE 'CHANGE_ME|USER:PASS|DBNAME' .env          # must be 0
+grep -c $'\r' .env                                  # must be 0
+```
+The template ships eight placeholder lines; the third check is what proves none of
+them survived.
+
+The `tr -d '\r'` above is not defensive padding. `.env.db` is written by hand, and a
+Windows paste has put a CR in a file here before. Linux `grep` keeps that CR and it
+would be appended into `CATALOG_DATABASE_URL`, making the bootstrap CLI dial a
+hostname with a trailing carriage return — which resolves to nothing and reports a
+connection error that says nothing about the cause. This could not be reproduced
+locally: Git Bash's GNU grep 3.0 strips the CR itself, so a local test passes whether
+the guard is there or not. Hence the fourth check, which runs on the box where it
+means something. `DATABASE_URL` is deliberately absent from `.env` — it comes from
+`.env.db`, which stays untouched.
 
 **C5. Migrate, then build and start:**
 ```bash
