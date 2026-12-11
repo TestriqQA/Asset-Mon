@@ -55,14 +55,53 @@ function makeAdapter(url = process.env.DATABASE_URL, overrides = {}) {
 
   const parsed = new URL(url);
 
-  // Everything below is built from the URL's parts, so anything in its query string is
+  // `sslmode` is the one query parameter that IS honoured, and it has to be, because the
+  // alternative fails in a way that does not name its cause. node-postgres defaults to no
+  // TLS and reads nothing from the URL, so a driver built from the URL's parts alone never
+  // offers encryption however the URL is written. The managed Postgres this deploys
+  // against runs with rds.force_ssl on, and refuses a plaintext connection with:
+  //   FATAL: no pg_hba.conf entry for host "...", user "...", database "...", no encryption
+  // which reads as a missing grant rather than a missing handshake — the kind of error
+  // that sends you to the wrong place. Measured against the production instance:
+  // sslmode=disable gives exactly that FATAL, sslmode=require returns rows.
+  const sslmode = parsed.searchParams.get('sslmode');
+
+  // libpq's modes, as far as a pure-JS driver can honour them. `require` encrypts without
+  // authenticating the server: it is what the deployed URL asks for and what the server
+  // accepts, but it does NOT stop an active man-in-the-middle on the path. verify-ca and
+  // verify-full need a CA bundle, which is not shipped here, so they throw instead of
+  // quietly behaving like `require` — a mode that claims to verify and does not is worse
+  // than one that refuses to start.
+  let ssl;
+  switch (sslmode) {
+    case null:
+      break;
+    case 'disable':
+      ssl = false;
+      break;
+    case 'allow':
+    case 'prefer':
+    case 'require':
+      ssl = { rejectUnauthorized: false };
+      break;
+    case 'verify-ca':
+    case 'verify-full':
+      throw new Error(
+        `sslmode=${sslmode} needs a CA bundle, which makeAdapter does not ship. ` +
+        'Use sslmode=require, or pass a full ssl option through overrides.',
+      );
+    default:
+      throw new Error(`unrecognised sslmode on the database URL: ${sslmode}`);
+  }
+
+  // Everything else is built from the URL's parts, so the rest of the query string is
   // dropped. Saying so out loud matters here: `?connection_limit=` is the exact kind of
   // setting that looks applied and is not — see the pool note above.
-  if (parsed.search) {
-    const names = [...parsed.searchParams.keys()].join(', ');
+  const ignored = [...parsed.searchParams.keys()].filter((k) => k !== 'sslmode');
+  if (ignored.length) {
     // eslint-disable-next-line no-console
     console.warn(
-      `[prisma] ignoring query parameters on the database URL: ${names}. ` +
+      `[prisma] ignoring query parameters on the database URL: ${ignored.join(', ')}. ` +
       'Pool and connection options are set in makeAdapter(), not on the URL.',
     );
   }
@@ -74,6 +113,8 @@ function makeAdapter(url = process.env.DATABASE_URL, overrides = {}) {
     max: 3,
     idleTimeoutMillis: 60_000,
     connectionTimeoutMillis: 10_000,
+    // Before `overrides`, so a caller that passes its own `ssl` still wins.
+    ...(ssl === undefined ? {} : { ssl }),
     ...overrides,
   };
 
