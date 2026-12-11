@@ -42,6 +42,15 @@ WORKDIR /app
 ENV NODE_ENV=production
 # Next's own server reads PORT; 4001 keeps it the same inside and outside.
 ENV PORT=4001
+# The standalone server takes its BIND ADDRESS from HOSTNAME, and Docker sets
+# HOSTNAME to the container id. Left alone it therefore binds only the container's
+# own address — measured: `- Local: http://2fd980b8a0a8:4001`, one listener on
+# 172.18.0.5:4001 and nothing on 127.0.0.1. Other containers still reach it by
+# network alias, so the app works and only the loopback probe fails, which is the
+# worst shape for this: compose reports the service unhealthy forever while it is
+# in fact serving. 0.0.0.0 is not a wider exposure here — this image publishes no
+# host port, so it is reachable on the compose network either way.
+ENV HOSTNAME=0.0.0.0
 
 # `output: "standalone"` (apps/web/next.config.js) emits a self-contained server
 # with only the modules actually reached — so no npm install here, and no full
