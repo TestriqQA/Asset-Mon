@@ -6,7 +6,7 @@
 #  (The website is started separately on Windows — see the banner.)
 # ==================================================================
 cd "$(dirname "$0")" || exit 1
-COMPOSE="docker compose -f docker-compose.yml -f docker-compose.local.yml"
+COMPOSE="docker compose -f docker-compose.dev.yml -f docker-compose.local.yml"
 
 # A leftover backup means a previous run ended without restore() firing — closed
 # terminal, machine slept, process killed rather than Ctrl+C'd. Overwriting it here
@@ -29,7 +29,7 @@ printf 'NEXT_PUBLIC_API_URL=http://localhost:4000\nNEXT_PUBLIC_SITE_URL=http://l
 restore() {
   echo ""
   echo "Stopping backend & restoring your config..."
-  # `down` re-reads docker-compose.yml, which requires POSTGRES_PASSWORD to
+  # `down` re-reads docker-compose.dev.yml, which requires POSTGRES_PASSWORD to
   # interpolate. Restoring .env first would therefore break the teardown — so the
   # value is supplied inline and the order is: stop the stack, then restore config.
   POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-teardown}" $COMPOSE down

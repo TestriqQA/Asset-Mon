@@ -30,7 +30,7 @@ VERIFY_PORT=4010
 # running dev stack already holds. Without this the stack either fails to bind or, far
 # worse, every HTTP check below silently passes against the OTHER API and the
 # self-check reports green on a build it never tested.
-# Note this composes docker-compose.yml with its OWN override and deliberately does
+# Note this composes docker-compose.dev.yml with its OWN override and deliberately does
 # NOT layer docker-compose.local.yml. Compose MERGES port lists rather than replacing
 # them, so layering the dev file would publish 4000 *as well as* the verify port —
 # colliding with a running dev stack, and (worse) letting the HTTP checks below answer
@@ -45,7 +45,7 @@ services:
   caddy:
     profiles: ["never"]
 YML
-COMPOSE="docker compose -p $VERIFY_PROJECT -f docker-compose.yml -f $VERIFY_OVERRIDE"
+COMPOSE="docker compose -p $VERIFY_PROJECT -f docker-compose.dev.yml -f $VERIFY_OVERRIDE"
 PASS=0; FAIL=0
 ok(){  printf '  \033[32m[PASS]\033[0m %s\n' "$1"; PASS=$((PASS+1)); }
 bad(){ printf '  \033[31m[FAIL]\033[0m %s\n' "$1"; FAIL=$((FAIL+1)); }
@@ -64,7 +64,7 @@ echo " AssetMon deployment self-check"
 echo "============================================================"
 
 echo ""; echo "1) Deployment files present"
-for f in apps/api/Dockerfile docker-compose.yml docker-compose.local.yml Caddyfile .env.production.example .dockerignore; do
+for f in apps/api/Dockerfile docker-compose.dev.yml docker-compose.local.yml Caddyfile .env.production.example .dockerignore; do
   [ -f "$f" ] && ok "$f" || bad "$f MISSING"
 done
 

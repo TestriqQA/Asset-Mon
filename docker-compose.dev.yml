@@ -1,3 +1,13 @@
+# LOCAL DEVELOPMENT STACK — not for the server. Layer docker-compose.local.yml on top:
+#   docker compose -f docker-compose.dev.yml -f docker-compose.local.yml up -d --build
+#
+# Deliberately NOT named docker-compose.yml. Compose auto-loads that name, and the AWS box
+# holds this repo alongside compose.yaml (the real server stack). With both present every
+# compose command there printed "Found multiple config files ... Using compose.yaml" and the
+# right one won only by filename precedence. This file would start a postgres:17 container on
+# a box whose database is the shared RDS, and a second caddy claiming 80/443 — ports the
+# shared caddy already holds for Bosster as well as AssetMon. Renaming it takes that away:
+# compose cannot pick it up by accident, and running it still only takes an explicit -f.
 services:
   # Named `db`, not `mysql`. The old name came from DATABASE_URL addressing the service
   # by that hostname, and it already outlived the truth once — it stayed `mysql` after
