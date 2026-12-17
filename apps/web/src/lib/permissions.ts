@@ -75,6 +75,9 @@ export const DEFAULT_ASSET_MANAGER_NAV: NavMap = navOnly([
   'software', 'licenses',
   'users',
   'data-quality',
+  // Everyone can reach the platform operator; a request is visible only to whoever
+  // raised it, except for an ADMIN who sees the whole workspace's.
+  'get-help',
   'settings:security', 'settings:statuses',
 ]);
 
@@ -84,6 +87,7 @@ export const DEFAULT_EMPLOYEE_NAV: NavMap = navOnly([
   'tickets',
   'reservations',
   'asset-requests',
+  'get-help',
   'settings:security',
 ]);
 
