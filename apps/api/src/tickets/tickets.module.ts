@@ -202,9 +202,46 @@ class TicketsService {
     }
     await writeAuditEntry(db, { tenantId: this.ctx.tenantId!, assetId: before.assetId, action: 'TICKET_UPDATED', performedById, detail: { ticketId: id, status: t.status } });
     if (data.status && data.status !== before.status) {
+      // Tell whoever raised it that it is finished. Until now nothing did: the only
+      // ticket mail in the product went to the asset managers when a ticket was
+      // opened, so an employee could raise one, have it fixed, and never be told by
+      // any channel — in the office that turns into "kya hua mera ticket?" every day.
+      // `ticket.status_changed` was already in the notification allow-list and simply
+      // had no caller, so this wires up the kind that was always meant for it.
+      //
+      // Only the terminal states earn a message. OPEN → IN_PROGRESS → WAITING_VENDOR
+      // would be three interruptions for one repair, and none of them is the news the
+      // person is waiting for.
+      const OUTCOMES: Record<string, string> = {
+        RESOLVED: 'resolved', CLOSED: 'closed', CANCELLED: 'cancelled',
+      };
+      const outcome = OUTCOMES[data.status];
+      const emails: Array<{ to: string; subject: string; body: string }> = [];
+      // Not to yourself: a manager who closes a ticket they raised already knows.
+      if (outcome && before.openedById && before.openedById !== performedById) {
+        this.notifications.push({
+          userId: before.openedById,
+          kind: 'ticket.status_changed',
+          title: `Ticket ${t.ticketNumber} was ${outcome}`,
+          body: t.title,
+          href: `/dashboard/tickets/${id}`,
+        }).catch(() => {});
+        const opener = await db.user.findUnique({
+          where: { id: before.openedById },
+          select: { email: true, active: true },
+        });
+        // Email as well as the bell: the point of this fix is reaching someone who is
+        // not sitting in the app. Deactivated users are skipped — a leaver's address
+        // is the one most likely to bounce, and bounces cost sender reputation.
+        if (opener?.email && opener.active) emails.push({
+          to: opener.email,
+          subject: `[AssetMon] Ticket ${t.ticketNumber} was ${outcome}`,
+          body: `Your ticket ${t.ticketNumber} (${t.title}) was ${outcome}.\n\n${t.resolution || ''}\n`,
+        });
+      }
       this.events.emit('ticket.status_changed', {
         id, ticketNumber: t.ticketNumber, status: t.status, prevStatus: before.status,
-      }).catch(() => {});
+      }, { emails }).catch(() => {});
     }
     return t;
   }
