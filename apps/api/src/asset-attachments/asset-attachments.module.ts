@@ -108,7 +108,13 @@ class AttachmentsController {
         // intermediate extension.
         for (const bad of DENY_EXT) {
           if (original.endsWith(bad) || original.includes(bad + '.')) {
-            return cb(new Error('File type not allowed') as any, '');
+            // A BadRequestException, not a bare Error. Nest's transformException()
+            // passes an HttpException straight through and only maps multer's own
+            // error codes, so a plain Error here reached the client as
+            // `500 Unexpected error` — which told the uploader nothing and looked
+            // like the server had fallen over. Every other rejection on this route
+            // already answers 400; this one was the odd one out.
+            return cb(new BadRequestException('File type not allowed') as any, '');
           }
         }
         const ext = path.extname(original);
