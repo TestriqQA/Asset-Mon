@@ -120,6 +120,13 @@ export const GRANTABLE_NAV_KEYS: ReadonlySet<NavKey> = new Set<NavKey>([
   'purchase-requests', 'purchase-orders', 'depreciation',
   'software', 'licenses', 'reports', 'data-quality',
   'settings:statuses', 'users', // users = read-only page for lower roles (writes stay admin-only)
+  // Reaching the operator. Grantable rather than always-on: it is on by default for
+  // every role (see the DEFAULT_*_NAV tables), but an admin who would rather field
+  // staff problems themselves can switch it off in Settings -> Permissions.
+  // Leaving it out of this set does NOT merely skip it -- mergeRolePerm forces every
+  // non-grantable key to false for ASSET_MANAGER/EMPLOYEE, so the default would be
+  // overwritten and the help icon would never render for them.
+  'get-help',
 ]);
 /** Always visible to every role — forced ON regardless of the stored matrix. */
 export const ALWAYS_ON_NAV_KEYS: ReadonlySet<NavKey> = new Set<NavKey>([
