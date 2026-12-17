@@ -27,7 +27,7 @@ const QUICK_ACTIONS = [
   { href: '/dashboard/settings/modules', label: 'Modules' },
   { href: '/dashboard/data-quality', label: 'Data quality' },
   { href: '/dashboard/audit', label: 'Audit log' },
-  { href: '/dashboard/get-help', label: 'Get help' },
+  { href: '/dashboard/get-help', label: 'Contact AssetMon' },
 ];
 
 type DqCheck = { key: string; label: string; count: number; href: string };
@@ -204,7 +204,7 @@ export default function AdminHomePage() {
                       ? 'No help requests yet — open one if you get stuck.'
                       : `${rows.length} total ${rows.length === 1 ? 'request' : 'requests'} with the AssetMon team.`}
                   </p>
-                  <GoLink href="/dashboard/get-help">Open Get help</GoLink>
+                  <GoLink href="/dashboard/get-help">Contact AssetMon</GoLink>
                 </>
               );
             }}

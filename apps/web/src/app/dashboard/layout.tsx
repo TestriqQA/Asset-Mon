@@ -121,8 +121,10 @@ const NAV: NavFunction[] = [
       { href: '/dashboard/data-quality', label: 'Data quality', navKey: 'data-quality' },
     ],
   },
-  // NOTE: neither 'Get help' nor 'Settings' is a nav function.
-  //   - Get help is a help icon in the top-right utility area.
+  // NOTE: neither 'Contact AssetMon' nor 'Settings' is a nav function.
+  //   - Contact AssetMon is a help icon in the top-right utility area. It is NOT the
+  //     employee's 'Get help' above, which is this company's own service tickets --
+  //     two different places, which is why they no longer share a name.
   //   - Workspace configuration lives at /dashboard/settings behind the gear icon;
   //     those items are in SETTINGS_GROUPS (lib/settings-nav) and are still folded into
   //     the page-level access gate below via SETTINGS_ITEMS.
@@ -365,14 +367,16 @@ function Shell({ children }: { children: React.ReactNode }) {
                 <Settings className="h-4 w-4" />
               </Link>
             )}
-            {/* Get help — an icon, not a nav group. Visible on mobile too, since the
-                mobile drawer no longer carries a Support section. */}
+            {/* Contact AssetMon — an icon, not a nav group. Visible on mobile too, since
+                the mobile drawer no longer carries a Support section. This reaches the
+                people who make the product; an employee reporting a broken laptop wants
+                'Get help' in the nav, which is this company's own service tickets. */}
             {perms.canSee('get-help') && (
               <Link
                 href="/dashboard/get-help"
                 className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-ink-500 transition hover:border-ink-200 hover:bg-ink-50 hover:text-ink-700"
-                aria-label={supportUnread > 0 ? `Get help (${supportUnread} unread)` : 'Get help'}
-                title="Get help"
+                aria-label={supportUnread > 0 ? `Contact AssetMon (${supportUnread} unread)` : 'Contact AssetMon'}
+                title="Contact AssetMon"
               >
                 <LifeBuoy className="h-4 w-4" />
                 {supportUnread > 0 && (

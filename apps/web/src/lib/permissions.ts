@@ -181,7 +181,7 @@ export const NAV_LABELS: Record<NavKey, string> = {
   'api-keys':             'API keys',
   'webhooks':             'Webhooks',
   'audit-log':            'Audit log',
-  'get-help':             'Get help',
+  'get-help':             'Contact AssetMon',
   'data-quality':         'Data quality',
   'admin-home':           'Admin home',
   'settings:branding':    'Branding',

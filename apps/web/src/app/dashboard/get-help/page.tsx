@@ -25,14 +25,14 @@ function RequestList({ onNew, onOpen }: { onNew: () => void; onOpen: (id: string
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-ink-900">Get help</h1>
-          <p className="text-sm text-ink-500">Ask the AssetMon team for help. Replies show up right here.</p>
+          <h1 className="text-xl font-semibold text-ink-900">Contact AssetMon</h1>
+          <p className="text-sm text-ink-500">For problems with the app itself. Replies show up right here. For a broken or missing device, use Get help instead.</p>
         </div>
         <Button icon={<Plus className="h-4 w-4" />} onClick={onNew}>New request</Button>
       </div>
       <QueryState query={list}>
         {(rows: any[]) => rows.length === 0 ? (
-          <EmptyState icon={<LifeBuoy className="h-6 w-6" />} title="No requests yet" description="Stuck on something? Open a request and we'll help." action={<Button onClick={onNew}>New request</Button>} />
+          <EmptyState icon={<LifeBuoy className="h-6 w-6" />} title="No requests yet" description="Something wrong or confusing in the app? Open a request and we'll help." action={<Button onClick={onNew}>New request</Button>} />
         ) : (
           <div className="space-y-2">
             {rows.map((r) => (
