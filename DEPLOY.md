@@ -13,7 +13,7 @@ other app.**
 ## Local
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.local.yml up -d db
+docker compose -f docker-compose.dev.yml -f docker-compose.local.yml up -d db
 npm -w @assetmon/db run migrate:deploy
 npm run api:dev          # :4000
 npm run web:dev          # :4001
@@ -117,11 +117,11 @@ dropping a column under old code takes the whole API down rather than one route.
   secret in `.env` and `.env.db` to the terminal — which is recorded. Use it locally only,
   and only against throwaway values.
 - **This repo has two compose files and Compose prefers the wrong one.** `compose.yaml` is
-  the box's; `docker-compose.yml` + `docker-compose.local.yml` are for local development.
+  the box's; `docker-compose.dev.yml` + `docker-compose.local.yml` are for local development.
   A bare `docker compose` in the repo root picks `compose.yaml`. Locally it then fails on
   the required `NEXT_PUBLIC_*` build args or the missing external `web` network — loudly,
   not silently — but the fix is to keep passing the files explicitly:
-  `docker compose -f docker-compose.yml -f docker-compose.local.yml …`. `run-local.sh` and
+  `docker compose -f docker-compose.dev.yml -f docker-compose.local.yml …`. `run-local.sh` and
   `verify-deploy.sh` already do.
 - **Uploads live on a volume** (`UPLOAD_DIR`, `/app/uploads`). RDS backups do not cover it.
 - Memory ceilings are 512m per service. The box budget assumes the whole machine stays

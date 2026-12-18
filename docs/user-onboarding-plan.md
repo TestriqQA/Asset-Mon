@@ -206,9 +206,16 @@ End to end against local Docker, by running it:
 
 ## 8. Deploy notes
 
-- `APP_BASE_URL=https://assetm.cinuteinfomedia.com` must be added to the box's API env
-  **and** to `docker-compose.prod.yml`. Compose fails to parse when a referenced
-  variable is missing — that has cost a cycle before.
+- `APP_BASE_URL=https://assetm.cinuteinfomedia.com` goes in **the box's `.env` only**.
+  An earlier draft of this section said it also had to go in `docker-compose.prod.yml`;
+  both halves of that were wrong. The box's compose file is `compose.yaml`, and the API
+  service takes its whole environment from `env_file: .env`, so a new variable needs no
+  compose change at all. The "compose fails to parse on a missing variable" trap is real
+  but applies only to the `${NEXT_PUBLIC_*:?}` build args on the `web` service — adding
+  `APP_BASE_URL` to compose would have *introduced* that hazard rather than avoided it.
+- If `APP_BASE_URL` is missing the app still works; the onboarding email just omits the
+  sign-in link instead of printing a broken one (`UsersService.sendTempPasswordMail`).
+  So it is a quality-of-mail setting, not a boot requirement.
 - Migration runs against RDS. Both statements are additive with defaults; no table
   rewrite risk at this size.
 - Brevo is capped at 300 mails/day **shared with MFA codes**. Onboarding mail now draws
