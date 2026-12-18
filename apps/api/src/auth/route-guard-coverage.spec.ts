@@ -29,6 +29,8 @@ const PUBLIC_ROUTES: Record<string, string> = {
   'POST /api/auth/login': 'password → MFA chain entry point',
   'POST /api/auth/mfa/email': 'step 2 of login; gated by the mfa_pending ticket',
   'POST /api/auth/mfa/totp': 'step 3 of login; gated by the mfa_pending ticket',
+  'POST /api/auth/set-new-password':
+    'final step of login for a forced password change; gated by the password_reset ticket, which login only mints AFTER every MFA factor has passed',
   'POST /api/auth/refresh': 'presents a refresh token, which is the credential',
   'POST /api/auth/logout': 'revokes a presented refresh token; nothing to authorise',
   'GET /api/auth/invite/:token': 'the invite token is the credential; read-only preview',

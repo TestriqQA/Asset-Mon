@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
-import { SignupDto, LoginDto, RefreshDto, AcceptInviteDto, LogoutDto, MfaStepDto } from './dto';
+import { SignupDto, LoginDto, RefreshDto, AcceptInviteDto, LogoutDto, MfaStepDto, SetNewPasswordDto } from './dto';
 import { ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from './jwt-auth.guard';
 
@@ -36,6 +36,19 @@ export class AuthController {
   @Throttle({ short: { limit: 6, ttl: 60_000 }, medium: { limit: 20, ttl: 600_000 } })
   mfaTotp(@Body() dto: MfaStepDto) {
     return this.auth.loginMfaTotp(dto.ticket, dto.code);
+  }
+
+  // Final step for an account whose password was set by someone else (admin
+  // created it, or admin reset it). Reached only with a RESET_REQUIRED ticket,
+  // which login mints after every MFA factor has already passed.
+  //
+  // Throttled like the MFA steps rather than like /login: the ticket holder is
+  // already past authentication, so the thing being rate-limited is password
+  // guessing against the policy, not credential stuffing.
+  @Post('set-new-password')
+  @Throttle({ short: { limit: 6, ttl: 60_000 }, medium: { limit: 20, ttl: 600_000 } })
+  setNewPassword(@Body() dto: SetNewPasswordDto) {
+    return this.auth.setNewPassword(dto.ticket, dto.newPassword, dto.confirmPassword);
   }
 
   @Post('refresh')

@@ -315,6 +315,15 @@ model User {
   // Incremented when password/role/active changes or on "logout all" → invalidates outstanding access tokens
   tokenVersion            Int                  @default(0)
   passwordChangedAt       DateTime?
+  // --- Onboarding: temp password + forced first-login reset ---
+  // `passwordChangedAt` cannot stand in for `mustChangePassword`: UsersService.create()
+  // sets it to now() at creation, so it never means "never changed".
+  // Set true when a password was issued BY SOMEONE ELSE (admin creates the account, or
+  // admin resets it). Login then stops short of issuing tokens — see AuthService.finishLogin.
+  mustChangePassword      Boolean              @default(false)
+  // Deadline on a system-issued temp password. Past it, login refuses with
+  // TEMP_PASSWORD_EXPIRED and an admin has to reissue. NULL when nothing is pending.
+  tempPasswordExpiresAt   DateTime?
   // RBAC scope: when set, the user only sees data in this department.
   // (`departmentId` is reporting-style; `scopedDepartmentId` is access-control.)
   scopedDepartmentId      String?

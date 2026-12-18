@@ -12,7 +12,9 @@ const SWITCHABLE_ROLES = ['ASSET_MANAGER', 'EMPLOYEE'] as const;
 
 class CreateUserDto {
   @IsEmail() email: string;
-  @IsString() @MinLength(8) password: string;
+  // No `password` here, on purpose. The system generates a temp password and mails
+  // it; the admin never chooses one. An admin who sends `password` anyway gets it
+  // stripped by the global whitelisting ValidationPipe rather than honoured.
   @IsString() @MinLength(1) firstName: string;
   @IsString() @MinLength(1) lastName: string;
   @IsIn(ROLES) role: typeof ROLES[number];
@@ -68,6 +70,14 @@ export class UsersController {
   @Roles('ADMIN')
   create(@Body() dto: CreateUserDto, @CurrentUser() actor: any) {
     return this.svc.create(dto, { id: actor.sub, role: actor.role });
+  }
+
+  // Reissue a temp password for someone who never signed in, or whose 24-hour
+  // window lapsed. Without it an expired temp password has no recovery path.
+  @Post(':id/resend-temp-password')
+  @Roles('ADMIN')
+  resendTempPassword(@Param('id') id: string, @CurrentUser() actor: any) {
+    return this.svc.resendTempPassword(id, { id: actor.sub, role: actor.role });
   }
 
   @Patch(':id')

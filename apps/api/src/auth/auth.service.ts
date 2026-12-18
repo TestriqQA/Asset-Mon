@@ -11,6 +11,8 @@ import { PLANS, type PlanKey } from '../billing/plans';
 import { MailerService } from '../events/events.module';
 import { MfaTicketService, MFA_TICKET_PURPOSE } from '../common/mfa/mfa-ticket.service';
 import { generateNumericOtp, hashCode, verifyCode, normalizeCode } from '../common/mfa/otp.util';
+import { assertPasswordPolicy } from '../common/password.util';
+import { writeAuditEntry } from '../common/audit-hash';
 import { currentPepperVersion } from '../common/mfa/backup-codes.util';
 import { maskEmail } from '../platform/platform-mfa.util';
 
@@ -99,6 +101,9 @@ export class AuthService {
       await this.globalPrisma.tenantUser.delete({ where: { email_tenantId: { email, tenantId: tenant.id } } }).catch(() => {});
       throw e;
     }
+    // Not finishLogin, deliberately: the person chose this password themselves a
+    // moment ago on the invite page, so mustChangePassword is false by construction
+    // and a forced-reset round trip would be nonsense. Do not "consolidate" this.
     return this.issueTokens(tenant.id, tenant.slug, user.id, user.role, user.email, user.tokenVersion);
   }
 
@@ -162,6 +167,8 @@ export class AuthService {
       this.log.warn(`Demo seed failed: ${e.message}`);
     }
 
+    // Not finishLogin, deliberately — same reason as acceptInvite: the workspace
+    // founder just chose this password on the signup form.
     return this.issueTokens(tenant.id, tenant.slug, user.id, user.role, user.email, user.tokenVersion);
   }
 
@@ -298,7 +305,11 @@ export class AuthService {
       data: { failedLoginCount: 0, lockedUntil: null, ...(acceptedTotpStep != null ? { lastTotpStep: acceptedTotpStep } : {}) },
     });
 
-    return this.issueTokens(chosen.tenant.id, chosen.tenant.slug, fresh.id, fresh.role, fresh.email, fresh.tokenVersion);
+    // GATE SITE 1 of 4 — password-only / legacy-authenticator login completion.
+    // `fresh` is either the findUnique row or an un-selected update() result, so it
+    // carries mustChangePassword either way (a narrow `select` here would silently
+    // disable the gate — see finishLogin).
+    return this.finishLogin(chosen.tenant, fresh);
   }
 
   private async recordFailedLogin(db: any, user: any) {
@@ -388,7 +399,11 @@ export class AuthService {
       },
     }).catch(() => {});
 
-    return this.issueTokens(tenant.id, tenant.slug, user.id, user.role, user.email, user.tokenVersion);
+    // GATE SITE 2 of 4 — refresh. Defence in depth rather than the primary guard:
+    // a forced-reset user never received a refresh token in the first place, and an
+    // admin reset bumps tokenVersion, which the check above already rejects. It is
+    // here so no token-minting path is left ungated.
+    return this.finishLogin(tenant, user);
   }
 
   async logout(refreshToken: string | undefined, _ctx?: { tid?: string; sub?: string }) {
@@ -552,7 +567,10 @@ export class AuthService {
         await tx.tenantMfaPending.update({ where: { id: row.id }, data: { consumedAt: new Date(), backupCodeUsed: row.backupCodeUsed || usedBackup } });
         await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null } });
         await tx.tenantMfaPending.deleteMany({ where: { tenantId: tenant.id, userId: user.id, consumedAt: null } });
-        return { tokens: this.issueTokens(tenant.id, tenant.slug, user.id, user.role, user.email, user.tokenVersion) };
+        // Hand the user back and finish OUTSIDE the transaction — finishLogin mints a
+        // JWT, which has no business holding a database transaction open.
+        // `user` is an un-selected findUnique row, so it carries mustChangePassword.
+        return { complete: user };
       }
       const newNonce = crypto.randomUUID();
       await tx.tenantMfaPending.update({ where: { id: row.id }, data: { stage: 'TOTP', nonce: newNonce, emailOtpHash: null, backupCodeUsed: row.backupCodeUsed || usedBackup } });
@@ -560,7 +578,8 @@ export class AuthService {
       return { next };
     }, { isolationLevel: 'ReadCommitted' });
     if (outcome.fail) this.throwChainFailure(outcome);
-    if (outcome.tokens) return outcome.tokens;
+    // GATE SITE 3 of 4 — email-only MFA login completion.
+    if (outcome.complete) return this.finishLogin(tenant, outcome.complete);
     return { code: 'TOTP_REQUIRED', ticket: outcome.next };
   }
 
@@ -604,10 +623,14 @@ export class AuthService {
       await tx.tenantMfaPending.update({ where: { id: row.id }, data: { consumedAt: new Date() } });
       await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, ...(acceptedStep != null ? { lastTotpStep: acceptedStep } : {}) } });
       await tx.tenantMfaPending.deleteMany({ where: { tenantId: tenant.id, userId: user.id, consumedAt: null } });
-      return { tokens: this.issueTokens(tenant.id, tenant.slug, user.id, user.role, user.email, user.tokenVersion) };
+      // Finish outside the transaction — see the EMAIL branch above.
+      return { complete: user };
     }, { isolationLevel: 'ReadCommitted' });
     if (outcome.fail) this.throwChainFailure(outcome);
-    return outcome.tokens;
+    // GATE SITE 4 of 4 — authenticator MFA login completion. This is the last step
+    // of the longest chain, which is exactly why the gate belongs here and not next
+    // to the password check: reaching this line means every factor has passed.
+    return this.finishLogin(tenant, outcome.complete);
   }
 
   private async seedDefaults(db: any, tenantId: string) {
@@ -646,6 +669,115 @@ export class AuthService {
   // Public so settings flows that bump tokenVersion (e.g. tenant MFA enable/
   // disable) can re-issue the CURRENT session — keeping the acting device signed
   // in while other sessions are invalidated by the version bump.
+  /**
+   * The ONLY way a login path is allowed to hand out tokens.
+   *
+   * When the account is carrying a password somebody else chose (admin created it,
+   * or admin reset it) this returns a RESET_REQUIRED ticket instead of tokens, and
+   * the caller must set a password before getting in.
+   *
+   * Ordering matters, and getting it wrong is the whole point of this helper: the
+   * gate has to sit at the END of a login chain, after every MFA step has passed.
+   * If it fired right after the password check, a stolen temp password on its own
+   * would be enough to set a new password — MFA bypassed completely. So every
+   * login completion goes through here, and no login path calls issueTokens
+   * directly. The two paths that legitimately skip the gate are signup and
+   * acceptInvite, where the person chose their own password seconds earlier.
+   */
+  private async finishLogin(
+    tenant: { id: string; slug: string },
+    user: { id: string; email: string; role: string; tokenVersion: number; mustChangePassword?: boolean; tempPasswordExpiresAt?: Date | null },
+  ) {
+    if (user.mustChangePassword) {
+      if (user.tempPasswordExpiresAt && user.tempPasswordExpiresAt.getTime() < Date.now()) {
+        throw new UnauthorizedException({
+          code: 'TEMP_PASSWORD_EXPIRED',
+          message: 'This temporary password has expired. Ask your workspace admin to send a new one.',
+        });
+      }
+      return {
+        code: 'RESET_REQUIRED',
+        message: 'Choose your own password to finish signing in.',
+        ticket: this.mfaTicket.sign(
+          MFA_TICKET_PURPOSE.PASSWORD_RESET,
+          { scope: 'tenant', sub: user.id, tid: tenant.id, tv: user.tokenVersion },
+          900,
+        ),
+      };
+    }
+    return this.issueTokens(tenant.id, tenant.slug, user.id, user.role, user.email, user.tokenVersion);
+  }
+
+  /**
+   * Spend a RESET_REQUIRED ticket: set the password the user chose, clear the
+   * obligation, and sign them in.
+   */
+  async setNewPassword(ticket: string, newPassword: string, confirmPassword: string) {
+    const claims = this.mfaTicket.verify(ticket, MFA_TICKET_PURPOSE.PASSWORD_RESET);
+    if (claims.scope !== 'tenant' || !claims.sub || !claims.tid) {
+      throw new UnauthorizedException({ code: 'MFA_RESTART', message: 'Invalid or expired ticket' });
+    }
+    if (newPassword !== confirmPassword) {
+      throw new BadRequestException('Both passwords must match.');
+    }
+
+    const db = this.globalPrisma;
+    const tenant = await db.tenant.findUnique({ where: { id: claims.tid as string } });
+    if (!tenant || tenant.status !== 'ACTIVE') throw new UnauthorizedException({ code: 'MFA_RESTART' });
+
+    const user = await db.user.findUnique({ where: { id: claims.sub as string } });
+    if (!user || !user.active || user.tenantId !== tenant.id) {
+      throw new UnauthorizedException({ code: 'MFA_RESTART' });
+    }
+    // Replay guard. The ticket is a stateless JWT with no nonce row behind it, so
+    // without this check anyone holding it could keep setting the password until it
+    // expired. A successful set bumps tokenVersion, so the match fails afterwards.
+    if (typeof claims.tv !== 'number' || claims.tv !== user.tokenVersion) {
+      throw new UnauthorizedException({ code: 'MFA_RESTART', message: 'This link has already been used. Sign in again.' });
+    }
+    if (!user.mustChangePassword) {
+      throw new BadRequestException('This password has already been set. Sign in normally.');
+    }
+    if (user.tempPasswordExpiresAt && user.tempPasswordExpiresAt.getTime() < Date.now()) {
+      throw new UnauthorizedException({
+        code: 'TEMP_PASSWORD_EXPIRED',
+        message: 'This temporary password has expired. Ask your workspace admin to send a new one.',
+      });
+    }
+
+    assertPasswordPolicy(newPassword);
+    // "Different from the temporary password" — the policy helper cannot check this
+    // itself, since it needs the stored hash.
+    if (await bcrypt.compare(newPassword, user.passwordHash)) {
+      throw new BadRequestException('Choose a different password from the temporary one.');
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, BCRYPT_COST);
+    const updated = await db.user.update({
+      where: { id: user.id },
+      data: {
+        passwordHash,
+        passwordChangedAt: new Date(),
+        mustChangePassword: false,
+        tempPasswordExpiresAt: null,
+        // Burns this ticket (see the replay guard) and drops any other session.
+        tokenVersion: { increment: 1 },
+        failedLoginCount: 0,
+        lockedUntil: null,
+      },
+      select: { id: true, email: true, role: true, tokenVersion: true },
+    });
+
+    await writeAuditEntry(db, {
+      tenantId: tenant.id,
+      action: 'user.passwordSelfSet',
+      performedById: user.id,
+      detail: { userId: user.id },
+    }).catch(() => {});
+
+    return this.issueTokens(tenant.id, tenant.slug, updated.id, updated.role, updated.email, updated.tokenVersion);
+  }
+
   issueTokens(tid: string, slug: string, sub: string, role: string, email: string, tv: number = 0) {
     const access = this.jwt.sign(
       { sub, tid, slug, role, email, tv },

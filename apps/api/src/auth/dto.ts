@@ -30,6 +30,23 @@ export class MfaStepDto {
   @IsString() code: string;
 }
 
+/**
+ * Spend a RESET_REQUIRED ticket. The real length / blocklist rules live in
+ * assertPasswordPolicy (common/password.util) so the API has one answer to
+ * "what counts as an acceptable password"; MinLength here is only a cheap
+ * pre-filter that keeps obvious junk out of bcrypt.
+ */
+export class SetNewPasswordDto {
+  @IsString() ticket: string;
+  @IsString() @MinLength(10) newPassword: string;
+  @IsString() confirmPassword: string;
+}
+
+export class ChangeOwnPasswordDto {
+  @IsString() currentPassword: string;
+  @IsString() @MinLength(10) newPassword: string;
+}
+
 export class AcceptInviteDto {
   @IsEmail() email: string;
   @IsString() @MinLength(8) password: string;

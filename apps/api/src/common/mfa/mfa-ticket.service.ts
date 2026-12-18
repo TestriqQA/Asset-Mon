@@ -17,6 +17,17 @@ export const MFA_TICKET_PURPOSE = {
   PENDING: 'mfa_pending',
   SETUP: 'mfa_setup',
   STEP_UP: 'step_up',
+  /**
+   * Forced first-login password change. Minted ONLY at the very end of a login
+   * chain — after every MFA step has passed — and spendable only at
+   * POST /auth/set-new-password. See AuthService.finishLogin.
+   *
+   * Unlike the PENDING tickets above, this one has no *MfaPending row to rotate a
+   * nonce in, so replay protection rides on the `tv` claim instead: setting the
+   * password increments User.tokenVersion, after which the ticket no longer
+   * matches and is refused.
+   */
+  PASSWORD_RESET: 'password_reset',
 } as const;
 
 export interface MfaTicketClaims {

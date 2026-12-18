@@ -6,6 +6,8 @@ import { BillingService } from '../billing/billing.module';
 import { writeAuditEntry, isSerializationFailure } from '../common/audit-hash';
 import { clearTenantMfaUserData } from '../auth/tenant-mfa-clear';
 import { NotificationsService } from '../notifications/notifications.module';
+import { MailerService } from '../events/events.module';
+import { generateTempPassword, tempPasswordExpiry } from '../common/password.util';
 
 type Actor = { id: string; role: string };
 
@@ -16,7 +18,77 @@ export class UsersService {
     private readonly catalog: GlobalPrismaService,
     private readonly billing: BillingService,
     private readonly notifications: NotificationsService,
+    private readonly mailer: MailerService,
   ) {}
+
+  /**
+   * Mail a system-issued temp password, and record the delivery WITHOUT the
+   * password in it.
+   *
+   * Deliberately not routed through EventBusService.emit({ emails }), which is how
+   * every other mail in the API is sent: emit() writes the exact body it sent into
+   * EmailLog.body, which would leave a live, working credential sitting in a
+   * database table that operators can read. Here the mail goes out through the
+   * mailer and the log row stores a redacted copy.
+   *
+   * Returns whether the send succeeded so the UI can tell the admin to pass the
+   * password on by hand when Brevo rejected it (it is capped at 300/day, shared
+   * with MFA codes).
+   */
+  private async sendTempPasswordMail(
+    user: { email: string; firstName: string },
+    tempPassword: string,
+    kind: 'created' | 'reissued',
+  ): Promise<boolean> {
+    const tenant = this.ctx.tenantId
+      ? await this.catalog.tenant.findUnique({
+          where: { id: this.ctx.tenantId },
+          select: { name: true, slug: true },
+        })
+      : null;
+    const workspace = tenant?.name || 'your workspace';
+
+    // The API has no public-URL variable of its own — the workspace invite link is
+    // built client-side from window.location.origin. When APP_BASE_URL is unset the
+    // mail omits the link entirely rather than printing a broken localhost one.
+    const base = (process.env.APP_BASE_URL || '').replace(/\/+$/, '');
+    const linkLine = base ? `Sign in here: ${base}/login\n` : 'Sign in to AssetMon to get started.\n';
+    const slugLine = tenant?.slug ? `  Workspace:          ${tenant.slug}\n` : '';
+
+    const opening =
+      kind === 'created'
+        ? `An AssetMon account has been created for you in ${workspace}.`
+        : `A new temporary password has been issued for your AssetMon account in ${workspace}.`;
+
+    const subject = `[AssetMon] ${kind === 'created' ? 'Your account is ready' : 'Your new temporary password'}`;
+    const body =
+      `Hi ${user.firstName},\n\n` +
+      `${opening}\n\n` +
+      `  Email:              ${user.email}\n` +
+      slugLine +
+      `  Temporary password: ${tempPassword}\n\n` +
+      linkLine +
+      `\nThe first time you sign in you will be asked to choose your own password.\n` +
+      `This temporary password stops working in 24 hours — if it has already expired, ` +
+      `ask your workspace admin to send a new one.\n`;
+
+    const res = await this.mailer.send(user.email, subject, body);
+    await this.ctx
+      .prisma()
+      .emailLog.create({
+        data: {
+          tenantId: this.ctx.tenantId!,
+          toEmail: user.email,
+          subject,
+          // Redacted: never persist a working credential.
+          body: body.replace(tempPassword, '[temporary password redacted]'),
+          sent: res.ok,
+          error: res.ok ? null : (res as any).error,
+        },
+      })
+      .catch(() => {});
+    return res.ok;
+  }
 
   list() {
     return this.ctx.prisma().user.findMany({
@@ -31,8 +103,24 @@ export class UsersService {
     });
   }
 
+  /**
+   * Create a teammate. The caller does NOT choose the password.
+   *
+   * Until 2026-12-18 the admin typed the new person's password into the form,
+   * which meant the admin knew it permanently, nothing ever forced a change, and
+   * no mail was sent at all — the admin had to pass it on verbally. Now the system
+   * generates a temp password, mails it, and marks the account
+   * `mustChangePassword` so login cannot hand out tokens until the person has
+   * chosen their own (see AuthService.finishLogin).
+   *
+   * The generated password IS returned to the admin, once. Brevo send failures are
+   * real (it is capped at 300/day, shared with MFA codes) and without a fallback a
+   * failed mail leaves an account nobody can sign in to. The exposure is bounded
+   * by the 24-hour expiry and the forced change; to remove it, drop `tempPassword`
+   * from this return and from UsersController.
+   */
   async create(
-    data: { email: string; password: string; firstName: string; lastName: string; role: any; departmentId?: string | null; scopedDepartmentId?: string | null },
+    data: { email: string; firstName: string; lastName: string; role: any; departmentId?: string | null; scopedDepartmentId?: string | null },
     actor: Actor,
   ) {
     // Defence in depth: role enforcement even when the global RolesGuard is disabled.
@@ -43,7 +131,8 @@ export class UsersService {
     const existing = await this.ctx.prisma().user.findUnique({ where: { tenantId_email: { tenantId: this.ctx.tenantId!, email } } });
     if (existing) throw new BadRequestException('Email already exists in this workspace');
     const BCRYPT_COST = Number(process.env.BCRYPT_COST || 12);
-    const passwordHash = await bcrypt.hash(data.password, BCRYPT_COST);
+    const tempPassword = generateTempPassword();
+    const passwordHash = await bcrypt.hash(tempPassword, BCRYPT_COST);
     // Write catalog mapping FIRST so a tenant-side failure leaves no orphan tenant user.
     await this.catalog.tenantUser.upsert({
       where: { email_tenantId: { email, tenantId: this.ctx.tenantId! } },
@@ -60,6 +149,8 @@ export class UsersService {
           role: data.role, departmentId: data.departmentId || null,
           scopedDepartmentId: data.scopedDepartmentId || null,
           passwordChangedAt: new Date(),
+          mustChangePassword: true,
+          tempPasswordExpiresAt: tempPasswordExpiry(),
         },
         select: { id: true, email: true, firstName: true, lastName: true, role: true, active: true, departmentId: true, scopedDepartmentId: true, createdAt: true },
       });
@@ -73,10 +164,65 @@ export class UsersService {
       tenantId: this.ctx.tenantId!,
       action: 'user.create',
       performedById: actor.id,
-      detail: { userId: user.id, email: user.email, role: user.role },
+      // Never the password itself.
+      detail: { userId: user.id, email: user.email, role: user.role, tempPasswordIssued: true },
       impersonatedBy: this.ctx.impersonatedBy ?? null,
     }).catch(() => {});
-    return user;
+
+    const emailSent = await this.sendTempPasswordMail(user, tempPassword, 'created');
+    return { ...user, tempPassword, emailSent };
+  }
+
+  /**
+   * Issue a fresh temp password for someone who never signed in, or whose temp
+   * password expired. Without this an expired temp password is a dead end: login
+   * refuses it, and nothing else can mint a new one short of the admin using the
+   * generic password-reset path.
+   *
+   * Refuses when the person has already chosen their own password — that is the
+   * ordinary "reset this user's password" case, which stays on PATCH /users/:id so
+   * an admin cannot silently lock out an active teammate from this endpoint.
+   */
+  async resendTempPassword(id: string, actor: Actor) {
+    if (actor.role !== 'ADMIN') throw new ForbiddenException('Only an admin can reissue a temporary password');
+
+    const db = this.ctx.prisma();
+    const target = await db.user.findUnique({ where: { id } });
+    if (!target) throw new NotFoundException('User not found');
+    if (!target.mustChangePassword) {
+      throw new BadRequestException('This person has already set their own password. Use Edit → New password instead.');
+    }
+    if (!target.active) throw new BadRequestException('This account is deactivated.');
+
+    const BCRYPT_COST = Number(process.env.BCRYPT_COST || 12);
+    const tempPassword = generateTempPassword();
+    const passwordHash = await bcrypt.hash(tempPassword, BCRYPT_COST);
+    await db.user.update({
+      where: { id },
+      data: {
+        passwordHash,
+        passwordChangedAt: new Date(),
+        mustChangePassword: true,
+        tempPasswordExpiresAt: tempPasswordExpiry(),
+        // Kills anything still holding a reset ticket bound to the old tokenVersion.
+        tokenVersion: { increment: 1 },
+        // A locked-out account would still be locked after a reissue, which looks
+        // exactly like "the new password does not work".
+        failedLoginCount: 0,
+        lockedUntil: null,
+      },
+    });
+
+    await writeAuditEntry(db, {
+      tenantId: this.ctx.tenantId!,
+      action: 'user.tempPasswordReissued',
+      performedById: actor.id,
+      detail: { userId: id, email: target.email },
+      impersonatedBy: this.ctx.impersonatedBy ?? null,
+    }).catch(() => {});
+
+    const emailSent = await this.sendTempPasswordMail(target, tempPassword, 'reissued');
+    return { id, email: target.email, tempPassword, emailSent };
   }
 
   async update(id: string, data: any, actor: Actor) {
@@ -113,6 +259,20 @@ export class UsersService {
       patch.passwordHash = await bcrypt.hash(data.password, BCRYPT_COST);
       delete patch.password;
       patch.passwordChangedAt = new Date();
+      // An admin resetting SOMEONE ELSE'S password knows that password, so it is
+      // temporary by definition — force a change at the next sign-in. This is the
+      // path where the flag matters most: at creation the password is generated and
+      // never seen by a human other than its owner, but here an admin picked it.
+      if (actor.id !== id) {
+        patch.mustChangePassword = true;
+        patch.tempPasswordExpiresAt = tempPasswordExpiry();
+      } else {
+        // Someone setting their own password clears the obligation. Unreachable
+        // through this route today (it is @Roles('ADMIN')) — POST /me/password is
+        // the real self-service path — but the flag must not survive a self-set.
+        patch.mustChangePassword = false;
+        patch.tempPasswordExpiresAt = null;
+      }
     }
     if (data.scopedDepartmentId !== undefined) patch.scopedDepartmentId = data.scopedDepartmentId || null;
     if (data.departmentId !== undefined) patch.departmentId = data.departmentId || null;
