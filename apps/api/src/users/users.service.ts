@@ -98,6 +98,11 @@ export class UsersService {
         departmentId: true, department: { select: { id: true, name: true } },
         scopedDepartmentId: true, scopedDepartment: { select: { id: true, name: true } },
         mfaMethod: true, // lets the admin UI show who has sign-in verification + a reset control
+        // Lets the admin UI mark who has not signed in yet and offer "Resend
+        // temporary password". The expiry is shown so the admin can tell "waiting
+        // on them" apart from "their window lapsed".
+        mustChangePassword: true,
+        tempPasswordExpiresAt: true,
         createdAt: true,
       },
     });

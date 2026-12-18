@@ -17,6 +17,27 @@ export function clearSession() {
 }
 
 /**
+ * The RESET_REQUIRED ticket, parked between /login and /change-password.
+ *
+ * sessionStorage, not localStorage: it is a short-lived credential that should
+ * die with the tab, not sit on disk. Not a query parameter either — that would
+ * put it in browser history, the Referer header and any access log on the way.
+ */
+const RESET_TICKET_KEY = 'am.pwreset';
+export function setResetTicket(ticket: string) {
+  if (typeof window === 'undefined') return;
+  sessionStorage.setItem(RESET_TICKET_KEY, ticket);
+}
+export function getResetTicket(): string | null {
+  if (typeof window === 'undefined') return null;
+  return sessionStorage.getItem(RESET_TICKET_KEY);
+}
+export function clearResetTicket() {
+  if (typeof window === 'undefined') return;
+  sessionStorage.removeItem(RESET_TICKET_KEY);
+}
+
+/**
  * Best-effort logout: tells the server to consume the current refresh JTI, then
  * clears local session. Callers should redirect to /login afterwards.
  */
@@ -68,6 +89,11 @@ async function refreshOnce(): Promise<Tokens | null> {
       });
       if (!r.ok) { clearSession(); return null; }
       const fresh: Tokens = await r.json();
+      // /auth/refresh is one of the gated token paths, so a 200 is not proof of
+      // tokens: an account that owes a password change gets a RESET_REQUIRED
+      // envelope instead. Storing that as a session would leave the app
+      // authenticated-looking with no bearer to send.
+      if (!fresh?.accessToken) { clearSession(); return null; }
       setSession(fresh);
       return fresh;
     } catch {

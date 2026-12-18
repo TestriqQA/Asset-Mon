@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { api, setSession } from '@/lib/api';
+import { api, setSession, setResetTicket } from '@/lib/api';
 import { Field, inputClass, Button } from '@/components/ui';
 import { ArrowRight, Boxes, ShieldCheck, Sparkles, Mail, KeyRound } from 'lucide-react';
 
@@ -64,6 +64,15 @@ export default function LoginPage() {
       setCode('');
       return true;
     }
+    // The account was created by an admin, or an admin reset its password — the
+    // server withheld tokens until the person picks their own. Reached only at the
+    // END of the chain, so every MFA factor has already passed by this point.
+    if (s?.code === 'RESET_REQUIRED' && s?.ticket) {
+      setResetTicket(s.ticket);
+      toast.message('Choose your own password to finish signing in.');
+      r.push('/change-password');
+      return true;
+    }
     return false;
   }
 
@@ -79,6 +88,10 @@ export default function LoginPage() {
       // Legacy single-call authenticator path (no multi-step ticket).
       setNeedsTotp(true);
       toast.message('Enter your authenticator code to continue.');
+    } else if (code === 'TEMP_PASSWORD_EXPIRED') {
+      // The password is right; the 24-hour window on it is not. Saying "invalid
+      // email or password" here would send them hunting for a typo that isn't there.
+      toast.error('That temporary password has expired. Ask your workspace admin to send a new one.');
     } else if (e?.status === 423) {
       toast.error('Too many attempts — your account is locked for a few minutes.');
     } else {
@@ -94,6 +107,10 @@ export default function LoginPage() {
       toast.error(typeof left === 'number' ? `Incorrect code — ${left} attempt${left === 1 ? '' : 's'} left.` : 'Incorrect code.');
     } else if (code === 'CODE_EXPIRED') {
       restart('That code expired — please sign in again.');
+    } else if (code === 'TEMP_PASSWORD_EXPIRED') {
+      // Can land here too: the gate runs after the MFA steps, so the window can
+      // lapse between entering the password and finishing the chain.
+      restart('That temporary password has expired. Ask your workspace admin to send a new one.');
     } else if (e?.status === 423) {
       restart('Too many attempts — your account is locked for a few minutes.');
     } else if (code === 'MFA_RESTART' || !code) {

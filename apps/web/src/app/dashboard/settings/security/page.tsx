@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ShieldCheck, KeyRound, Copy, Mail, Download, AlertTriangle, RefreshCw } from 'lucide-react';
-import { api, setSession } from '@/lib/api';
+import { api, setSession, logout } from '@/lib/api';
 import { copyToClipboard } from '@/lib/clipboard';
 import { friendlyError } from '@/lib/mfa';
 import { Card, SectionHeader, Button, Field, inputClass, Pill } from '@/components/ui';
@@ -214,7 +214,9 @@ export default function SecuritySettingsPage() {
 
   return (
     <div className="space-y-5">
-      <SectionHeader title="Security" subtitle="Manage your sign-in security: verification at sign-in, recovery, and audit." />
+      <SectionHeader title="Security" subtitle="Manage your sign-in security: your password, verification at sign-in, recovery, and audit." />
+
+      <ChangePasswordCard />
 
       {/* ── Email sign-in verification ─────────────────────────────────────── */}
       <Card>
@@ -445,5 +447,115 @@ export default function SecuritySettingsPage() {
         </div>
       </Card>
     </div>
+  );
+}
+
+/**
+ * Change your own password.
+ *
+ * This did not exist for company users at all until 2026-12-18: `changePassword`
+ * was platform-operators-only, and PATCH /users/:id is admin-gated, so the only
+ * way to get a new password was to ask an admin — who then knew it. Anyone whose
+ * password has ever been typed by somebody else needs this.
+ */
+function ChangePasswordCard() {
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+
+  const longEnough = form.newPassword.length >= 10;
+  const matches = form.confirmPassword.length > 0 && form.newPassword === form.confirmPassword;
+  const ready = !!form.currentPassword && longEnough && matches;
+
+  const change = useMutation({
+    mutationFn: () =>
+      api('/me/password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword: form.currentPassword, newPassword: form.newPassword }),
+      }),
+    onSuccess: async () => {
+      // The server bumps tokenVersion, so the tokens in this tab are already dead.
+      // Clear and bounce rather than leaving the page to fail its next request.
+      toast.success('Password changed. Please sign in again.');
+      setForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setOpen(false);
+      await logout();
+      window.location.href = '/login';
+    },
+    onError: (e: any) => toast.error(e?.message || 'Could not change your password.'),
+  });
+
+  return (
+    <Card>
+      <div className="flex items-start gap-4">
+        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-200">
+          <KeyRound className="h-5 w-5" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-ink-900">Password</h3>
+          </div>
+          <p className="mt-1 text-sm text-ink-500">
+            Change the password you sign in with. Everyone signed in as you, anywhere, is
+            signed out — including this tab.
+          </p>
+
+          {!open ? (
+            <Button className="mt-3" variant="secondary" onClick={() => setOpen(true)}>
+              Change password
+            </Button>
+          ) : (
+            <div className="mt-4 max-w-xs space-y-3">
+              <Field label="Current password">
+                <input
+                  className={inputClass}
+                  type="password"
+                  autoComplete="current-password"
+                  autoFocus
+                  value={form.currentPassword}
+                  onChange={(e) => setForm({ ...form, currentPassword: e.target.value })}
+                />
+              </Field>
+              <Field label="New password">
+                <input
+                  className={inputClass}
+                  type="password"
+                  autoComplete="new-password"
+                  value={form.newPassword}
+                  onChange={(e) => setForm({ ...form, newPassword: e.target.value })}
+                />
+              </Field>
+              <Field label="Confirm new password">
+                <input
+                  className={inputClass}
+                  type="password"
+                  autoComplete="new-password"
+                  value={form.confirmPassword}
+                  onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
+                />
+              </Field>
+              <p className="text-xs text-ink-400">
+                At least 10 characters.{' '}
+                {form.newPassword && !longEnough && <span className="text-amber-700">Too short.</span>}
+                {form.confirmPassword && !matches && <span className="text-amber-700"> Entries do not match.</span>}
+              </p>
+              <div className="flex gap-2">
+                <Button loading={change.isPending} disabled={!ready} onClick={() => change.mutate()}>
+                  Save new password
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setOpen(false);
+                    setForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </Card>
   );
 }

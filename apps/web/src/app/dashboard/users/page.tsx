@@ -7,7 +7,7 @@ import { copyToClipboard } from '@/lib/clipboard';
 import { Modal } from '@/components/Modal';
 import { Field, inputClass, btnPrimary, btnSecondary, btnDanger } from '@/components/Field';
 import { MobileCard, MobileCardRow } from '@/components/ui';
-import { Link2, RefreshCw, Copy, Power, Check, ShieldCheck } from 'lucide-react';
+import { Link2, RefreshCw, Copy, Power, Check, ShieldCheck, Clock } from 'lucide-react';
 
 const ROLES = ['ADMIN', 'ASSET_MANAGER', 'EMPLOYEE'];
 
@@ -107,16 +107,44 @@ export default function UsersPage() {
   });
   const canChangeRole = (u: any) => isAdmin && u.role !== 'ADMIN' && u.id !== myId;
 
+  // What the server generated, shown once. Cleared when the panel is dismissed —
+  // never stored, never refetchable.
+  const [issued, setIssued] = useState<{ email: string; tempPassword: string; emailSent: boolean; reissued?: boolean } | null>(null);
+
   const save = useMutation({
     mutationFn: () => {
       const body: any = { ...form, departmentId: form.departmentId || null, scopedDepartmentId: form.scopedDepartmentId || null };
       if (editing) { delete body.email; if (!body.password) delete body.password; }
+      // On create the API generates the password; `password` and `active` are not
+      // part of CreateUserDto and would only be stripped server-side.
+      else { delete body.password; delete body.active; }
       return editing
         ? api(`/users/${editing.id}`, { method: 'PATCH', body: JSON.stringify(body) })
         : api('/users', { method: 'POST', body: JSON.stringify(body) });
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['users'] }); setOpen(false); },
+    onSuccess: (res: any) => {
+      qc.invalidateQueries({ queryKey: ['users'] });
+      setOpen(false);
+      if (res?.tempPassword) {
+        setIssued({ email: res.email, tempPassword: res.tempPassword, emailSent: !!res.emailSent });
+      } else if (editing) {
+        toast.success(form.password ? 'Saved — they must choose a new password at their next sign-in.' : 'Saved.');
+      }
+    },
   });
+
+  // Reissue for someone who never signed in, or whose 24-hour window lapsed.
+  const resendTemp = useMutation({
+    mutationFn: (id: string) => api<any>(`/users/${id}/resend-temp-password`, { method: 'POST' }),
+    onSuccess: (res: any) => {
+      qc.invalidateQueries({ queryKey: ['users'] });
+      setIssued({ email: res.email, tempPassword: res.tempPassword, emailSent: !!res.emailSent, reissued: true });
+    },
+    onError: (e: any) => toast.error(e?.message || 'Could not issue a new temporary password.'),
+  });
+  // Only offered while the person still owes a password change — once they have
+  // chosen their own, the ordinary Edit → New password reset is the right tool.
+  const canResendTemp = (u: any) => isAdmin && u.active && u.mustChangePassword;
   const del = useMutation({
     mutationFn: (id: string) => api(`/users/${id}`, { method: 'DELETE' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['users'] }),
@@ -160,11 +188,15 @@ export default function UsersPage() {
                   {u.mfaMethod && u.mfaMethod !== 'NONE' && <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" aria-label="Sign-in verification on" />}
                 </span>
               </td>
-              <td className="px-4 py-2 text-gray-500">{u.email}</td>
+              <td className="px-4 py-2 text-gray-500">
+                {u.email}
+                <PendingBadge user={u} />
+              </td>
               <td className="px-4 py-2"><span className="rounded bg-gray-100 px-2 py-0.5 text-xs">{u.role}</span></td>
               <td className="px-4 py-2 text-gray-500">{u.department?.name || '—'}</td>
               <td className="px-4 py-2">{u.active ? '✓' : '—'}</td>
               <td className="px-4 py-2 text-right whitespace-nowrap">
+                {canResendTemp(u) && <button className={btnSecondary + ' mr-2'} onClick={() => resendTemp.mutate(u.id)} disabled={resendTemp.isPending}>Resend password</button>}
                 {canReset(u) && <button className={btnSecondary + ' mr-2'} onClick={() => { setResetTarget(u); setResetPassword(''); }}>Reset verification</button>}
                 {isAdmin && <button className={btnSecondary + ' mr-2'} onClick={() => editUser(u)}>Edit</button>}
                 {canChangeRole(u) && <button className={btnSecondary + ' mr-2'} onClick={() => openRole(u)}>Change role</button>}
@@ -189,12 +221,14 @@ export default function UsersPage() {
                     {u.mfaMethod && u.mfaMethod !== 'NONE' && <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-label="Sign-in verification on" />}
                   </div>
                   <div className="truncate text-xs text-ink-500">{u.email}</div>
+                  <PendingBadge user={u} />
                 </div>
                 <span className="shrink-0 rounded bg-ink-100 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-700">{u.role}</span>
               </div>
               <MobileCardRow label="Department" value={u.department?.name || '—'} />
               <MobileCardRow label="Active" value={u.active ? '✓' : '—'} />
               <div className="mt-2 flex flex-wrap gap-2">
+                {canResendTemp(u) && <button className={btnSecondary} onClick={() => resendTemp.mutate(u.id)} disabled={resendTemp.isPending}>Resend password</button>}
                 {canReset(u) && <button className={btnSecondary} onClick={() => { setResetTarget(u); setResetPassword(''); }}>Reset verification</button>}
                 {isAdmin && <button className={btnSecondary} onClick={() => editUser(u)}>Edit</button>}
                 {canChangeRole(u) && <button className={btnSecondary} onClick={() => openRole(u)}>Change role</button>}
@@ -248,9 +282,22 @@ export default function UsersPage() {
               </select>
             </Field>
           )}
-          <Field label={editing ? 'New password (leave blank to keep)' : 'Password'}>
-            <input className={inputClass} type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
-          </Field>
+          {/* Only when editing. On create the system generates the password and
+              mails it — see the TempPasswordPanel below. */}
+          {editing && (
+            <Field
+              label="New password (leave blank to keep)"
+              hint="They will be asked to choose their own password the next time they sign in."
+            >
+              <input className={inputClass} type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            </Field>
+          )}
+          {!editing && (
+            <p className="rounded-lg bg-ink-50 px-3 py-2 text-xs text-ink-600">
+              A temporary password is generated and emailed to them. They choose their own
+              the first time they sign in — you never have to invent one.
+            </p>
+          )}
           {editing && (
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={!!form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} />
@@ -455,6 +502,8 @@ export default function UsersPage() {
           {changeRole.error && <p className="text-red-600">{(changeRole.error as Error).message}</p>}
         </div>
       </Modal>
+
+      {issued && <TempPasswordPanel issued={issued} onClose={() => setIssued(null)} />}
     </div>
   );
 }
@@ -476,6 +525,99 @@ function OffboardList({ title, items }: { title: string; items: string[] }) {
         {items.length > 8 && <li className="text-ink-400">…and {items.length - 8} more</li>}
       </ul>
     </div>
+  );
+}
+
+/**
+ * "Hasn't signed in yet" marker. Distinguishes waiting-on-them from
+ * window-lapsed, because the admin's next action differs: wait, or resend.
+ */
+function PendingBadge({ user }: { user: any }) {
+  if (!user.mustChangePassword) return null;
+  const expiry = user.tempPasswordExpiresAt ? new Date(user.tempPasswordExpiresAt) : null;
+  const lapsed = !!expiry && expiry.getTime() < Date.now();
+  return (
+    <span
+      className={
+        'ml-1.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ' +
+        (lapsed ? 'bg-amber-100 text-amber-800' : 'bg-ink-100 text-ink-600')
+      }
+      title={
+        lapsed
+          ? 'Their temporary password expired — use "Resend password".'
+          : 'They have not signed in yet. They will choose their own password when they do.'
+      }
+    >
+      <Clock className="h-3 w-3" />
+      {lapsed ? 'Password expired' : 'Not signed in yet'}
+    </span>
+  );
+}
+
+/**
+ * The generated password, shown exactly once.
+ *
+ * It is here because a Brevo send can fail (300/day, shared with MFA codes) and
+ * an admin with no fallback would be left with an account nobody can get into.
+ * Deliberately not refetchable: close this and the only route is "Resend
+ * password", which generates a new one.
+ */
+function TempPasswordPanel({
+  issued,
+  onClose,
+}: {
+  issued: { email: string; tempPassword: string; emailSent: boolean; reissued?: boolean };
+  onClose: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    const ok = await copyToClipboard(issued.tempPassword);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } else {
+      toast.error('Could not copy automatically — select the password and press Ctrl+C / ⌘C.');
+    }
+  };
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={issued.reissued ? 'New temporary password' : 'Account created'}
+      footer={<button className={btnPrimary} onClick={onClose}>Done</button>}
+    >
+      <div className="space-y-3">
+        <p className="text-sm text-ink-700">
+          {issued.emailSent ? (
+            <>We emailed the sign-in details to <b>{issued.email}</b>.</>
+          ) : (
+            <>
+              <b>The email could not be sent.</b> Pass this on to {issued.email} yourself —
+              they cannot sign in without it.
+            </>
+          )}
+        </p>
+        <Field label="Temporary password" hint="Shown once. Close this and you cannot see it again.">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              readOnly
+              value={issued.tempPassword}
+              onFocus={(e) => e.currentTarget.select()}
+              className={inputClass + ' flex-1 min-w-[180px] font-mono'}
+            />
+            <button className={btnSecondary} onClick={copy}>
+              {copied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        </Field>
+        <p className="rounded-lg bg-ink-50 px-3 py-2 text-xs text-ink-600">
+          It stops working in 24 hours, and they will be asked to choose their own password
+          the first time they sign in. If the window lapses, use <b>Resend password</b> on
+          their row.
+        </p>
+      </div>
+    </Modal>
   );
 }
 
@@ -520,6 +662,12 @@ function InviteLinkCard() {
         <h2 className="text-sm font-semibold text-ink-900">Invite link</h2>
         <span className="ml-auto text-[11px] text-ink-500">Anyone with this link can join as <b>Employee</b></span>
       </div>
+      {/* This was a real stumbling block: there is no way to invite a manager by
+          link, and nothing on screen said where to do it instead. */}
+      <p className="mb-2 text-[11px] text-ink-500">
+        Joining by link always creates an <b>Employee</b>. To add an admin or asset
+        manager, use <b>New user</b> above and pick the role there.
+      </p>
       {token ? (
         <div className="flex flex-wrap items-center gap-2">
           <input
